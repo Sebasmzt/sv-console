@@ -89,6 +89,17 @@ jobs:
       - name: Push changes
         run: git push origin main --follow-tags
           
+      - name: Generate changelog
+        id: changelog
+        run: |
+          PREV=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          RANGE=${PREV:+$PREV..HEAD}
+          {
+            echo "notes<<CHANGELOG_EOF"
+            git log ${RANGE:-HEAD~20..HEAD} --no-merges --pretty="- %s" | grep -v "chore: release" || true
+            echo "CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         uses: actions/create-release@v1
         env:
@@ -98,28 +109,15 @@ jobs:
           release_name: Release ${{ steps.version.outputs.version }}
           body: |
             ## Changes in ${{ steps.version.outputs.version }}
-            
-            ### Features
-            - Astro-inspired dev toolbar design
-            - Auto-minimized startup
-            - Smart position dropdown menu
-            - Console log interception and display
-            - JSON syntax highlighting
-            - Multiple positioning options
-            
+
+            ${{ steps.changelog.outputs.notes }}
+
             ### Installation
             ```bash
             npm install sv-console
             ```
-            
-            ### Usage
-            ```javascript
-            // Auto-initialization
-            import 'sv-console/auto';
-            
-            // Or manual component
-            import { FloatingDevCards } from 'sv-console';
-            ```
+
+            See the [README](https://github.com/${{ github.repository }}#readme) for usage and the MCP plugin.
           draft: false
           prerelease: false
           

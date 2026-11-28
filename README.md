@@ -1,80 +1,74 @@
-# SV Floating Console
+# sv-console
 
-A beautiful floating console for Svelte applications that only appears in development mode. No more opening devtools just to see console logs while debugging! Features JSON syntax highlighting, automatic log management, and a modern dark theme inspired by shadcn/ui.
+A floating developer console for Svelte 5 that only shows up in development. See
+your logs, JSON and uncaught errors without opening DevTools, and let AI agents
+read them too through an MCP endpoint on your Vite dev server.
 
 <a href="https://www.npmjs.com/package/sv-console">
 	<picture>
 		<source media="(prefers-color-scheme: dark)" srcset="public/readme.png">
-		<img src="public/readme.png" alt="SV Console" />
+		<img src="public/readme.png" alt="sv-console" />
 	</picture>
 </a>
 
+## Features
 
-## ✨ Features
+- **Dev only**: detects development automatically and renders nothing in production
+- **Log filters**: all, log, info, warn and error, with live counts and keyboard switching (`←` `→`)
+- **Uncaught errors**: catches exceptions and unhandled promise rejections, with stack traces
+- **JSON viewer**: objects are pretty-printed, syntax highlighted and collapsible
+- **Copy buttons**: copy a whole log or a single JSON block on hover
+- **MCP server**: optional Vite plugin so agents (Claude Code, Cursor, …) can read browser logs
+- **Dockable**: drag the pill to any of six positions; the choice is saved in `localStorage`
+- **Soft dark UI**: flat, quiet, neumorphic styling with smooth transitions; respects `prefers-reduced-motion`
+- **Zero dependencies**: icons are inline SVG; only `svelte` is a peer dependency
 
-- 🎨 **Modern Dark UI** - Beautiful shadcn/ui inspired design
-- 🔍 **JSON Syntax Highlighting** - Automatic detection and highlighting of JSON objects
-- 📱 **Mobile Responsive** - Works perfectly on desktop and mobile
-- ⚡ **Smart Log Management** - Keeps last 20 logs, auto-deletes older logs after 6 seconds
-- 🚀 **Auto-Scroll** - Automatically scrolls to show latest logs
-- 🌙 **Dark Theme Only** - Clean, professional dark interface
-- 🔧 **Two Usage Options** - Manual component or auto-initialization
-- 💨 **Development Only** - Automatically detects dev mode, invisible in production
-
-## 📦 Installation
+## Installation
 
 ```bash
 npm install sv-console
 # or
 pnpm add sv-console
 # or
-yarn add sv-console
-#or 
 bun add sv-console
 ```
 
-## 🚀 Usage
+## Usage
 
+### Option 1: Auto-initialization (recommended)
 
-### Option 1: Auto-Initialization (Recommended)
+Import it once and the console mounts itself:
 
-Import once in your main app file and the console will automatically appear:
-
-```javascript
-// In your main app.js, main.ts, +Layout.svelte, app.html
-import 'sv-console/auto';
+```js
+// +layout.svelte, main.ts or app.js
+import "sv-console/auto";
 ```
 
+### Option 2: Component
 
-### Option 2: Manual Component 
-
-Import and use the component in your Svelte app:
-
-```html
+```svelte
 <script>
-  import { FloatingDevCards } from 'sv-console';
+  import { FloatingDevCards } from "sv-console";
 </script>
 
 <FloatingDevCards />
-
-<!-- Your app content -->
-<main>
-  <h1>My App</h1>
-</main>
 ```
 
-The console will automatically inject itself when in development mode!
+| Prop | Type | Default | Description |
+|---|---|---|---|
+| `startMinimized` | `boolean` | `false` | Start as the small pill instead of the open panel |
 
-## 🤖 MCP: let AI agents read your logs
+## MCP: let AI agents read your logs
 
-`sv-console/vite` is an optional Vite plugin. The floating console forwards every
-log it captures, including uncaught errors and unhandled promise rejections, to
-the dev server. The plugin serves them over MCP, so an agent (Claude Code,
-Cursor, etc.) can read what happened in the browser without browser automation.
+`sv-console/vite` is an optional Vite plugin. The console forwards every log it
+captures (including uncaught errors and unhandled rejections) to the dev server,
+and the plugin serves them over MCP. The agent sees what happened in the browser
+without any browser automation.
 
 ```ts
 // vite.config.ts
 import { sveltekit } from "@sveltejs/kit/vite";
+import { defineConfig } from "vite";
 import { svConsole } from "sv-console/vite";
 
 export default defineConfig({
@@ -96,231 +90,114 @@ claude mcp add --transport http sv-console http://localhost:5173/__sv-console/mc
 
 | Tool | What it does |
 |---|---|
-| `get_logs` | Captured logs, filterable by `level`, `search`, `since`, `limit` |
-| `get_errors` | Latest errors with stack traces (console.error, uncaught, rejections) |
-| `clear_logs` | Empties the server buffer before reproducing a bug |
+| `get_logs` | Captured logs, filterable by `level`, `search`, `since` (ISO date) and `limit` |
+| `get_errors` | Latest errors with stack traces: `console.error`, uncaught exceptions, rejections |
+| `clear_logs` | Empties the server buffer, handy before reproducing a bug |
 
-Options: `svConsole({ maxLogs: 500, announce: true })`. The plugin only runs on
-`vite dev`, keeps logs in memory, and rejects requests from foreign origins.
-Without the plugin, the console works as before and forwards nothing.
+Options:
 
-## 🔧 Svelte 5 Compatibility
-
-This package is fully compatible with Svelte 5! The auto-initialization automatically detects your Svelte version and uses the appropriate mounting API:
-
-- **Svelte 5**: Uses the new `mount()` API
-
-If you encounter any issues, please use the manual component option instead.
-
-## 🎯 How It Works
-
-### Development Detection
-The console uses **strict production exclusion**. It will NOT appear if:
-
-**🚫 Production Indicators (Console HIDDEN):**
-- `process.env.NODE_ENV === 'production'` or `'prod'`
-- HTTPS protocol with non-localhost hostname
-- Standard ports (80, 443, or no port)
-- Production domains (non-localhost hostnames)
-
-**✅ Development Indicators (Console SHOWN):**
-- `process.env.NODE_ENV === 'development'`
-- `localhost`, `127.0.0.1`, or hostnames containing `localhost`
-- Local network IPs (`192.168.x.x`)
-- Dev server ports (5173, 5174, 3000, 8080, 4000, 8000, 9000)
-- URL parameters: `dev`, `debug`, `local`
-
-### Log Management
-- **Last 20 logs always preserved** - Never deleted regardless of age
-- **6-second cleanup** - Logs beyond the last 20 are deleted after 6 seconds
-- **Automatic scrolling** - Always shows the latest logs
-- **JSON detection** - Objects are automatically formatted and highlighted
-
-### JSON Highlighting Colors
-- **Keys**: Blue (`#66ccff`)
-- **Strings**: Green (`#ff6666`) 
-- **Numbers**: Purple (`#268d84`)
-- **Booleans**: Yellow (`#ffa502`)
-- **Null**: Red (`#ff4444`)
-- **Brackets/Braces**: Light gray
-
-## 📋 API
-
-### FloatingDevCards Component
-
-The main component with no props needed - it handles everything automatically.
-
-```html
-<FloatingDevCards />
+```ts
+svConsole({
+  maxLogs: 500,   // logs kept in memory, oldest dropped first
+  announce: true, // print the MCP URL on startup
+});
 ```
 
-### Auto-Initialization
+The plugin only runs on `vite dev`, keeps logs in memory, and rejects requests
+from foreign origins. Without the plugin the console works the same and
+forwards nothing.
 
-```javascript
-import 'sv-console/auto';
-```
+## How it works
 
-## 🎨 Styling
+### Development detection
 
-The component uses a fixed dark theme with modern styling. It's positioned at `bottom: 20px; right: 20px` and has a high z-index (10000) to stay on top.
+The console stays hidden when any production signal is present:
 
-### Mobile Responsive
-- Adapts to smaller screens
-- Touch-friendly controls
-- Responsive layout
+- `process.env.NODE_ENV` is `production` or `prod`
+- HTTPS on a non-localhost hostname
+- Standard ports (80, 443) or no port
 
-## 🛠️ Development
+It shows when a development signal is present:
+
+- `process.env.NODE_ENV === "development"`
+- `localhost`, `127.0.0.1`, `*.localhost` or a `192.168.x.x` address
+- A common dev port: 5173, 5174, 3000, 4000, 8000, 8080, 9000
+- A `dev`, `debug` or `local` URL parameter
 
 ```bash
-# Install dependencies
-npm install
+# Shown
+http://localhost:5173
+http://127.0.0.1:8080
+http://192.168.1.100:3000
+http://myapp.localhost:5173
 
-# Start development server
-npm run dev
-
-# Build for production
-npm run build
-
-# Package for publishing
-npm run package
+# Hidden
+https://myapp.com
+https://myapp.vercel.app
+http://myapp.com:80
 ```
 
-## 📝 Examples
+### Log management
 
-### Basic Usage
-```html
-<script>
-  import { FloatingDevCards } from 'sv-console';
-  
-  // This will show up in the console with syntax highlighting
-  console.log('User data:', { 
-    id: 1, 
-    name: 'John', 
-    active: true, 
-    metadata: null 
-  });
-</script>
+- The last 20 logs are always kept
+- Older logs are removed after 6 seconds
+- Consecutive duplicate messages are collapsed
+- The list auto-scrolls to the newest entry
 
-<FloatingDevCards />
-```
+## Exports
 
-### Auto-initialization
-```javascript
-// app.js or main.ts
-import 'sv-console/auto';
+| Import | What you get |
+|---|---|
+| `sv-console` | `FloatingDevCards`, `AutoInit`, `initFloatingConsole`, `VERSION` |
+| `sv-console/auto` | Side-effect import that mounts the console |
+| `sv-console/vite` | `svConsole()` Vite plugin (MCP endpoint) |
 
-// The console appears automatically!
-console.log('This will show in the floating console');
-```
+## Troubleshooting
 
-## 🌍 URL Examples
+### The console doesn't appear
 
-**🟢 Console WILL appear (Development):**
+- Check that you're on a development URL (see [Development detection](#development-detection))
+- Make sure the import runs in a file that loads on every page, such as the root layout
+- Mount it only once: either `sv-console/auto` or `<FloatingDevCards />`, not both
+
+### `component_api_invalid_new` error
+
+Older auto-init versions used the Svelte 4 API. Update the package, or use the
+`<FloatingDevCards />` component directly.
+
+### The MCP endpoint returns 404
+
+- The plugin must be added to `vite.config.ts` and the dev server restarted
+- The endpoint exists only on `vite dev`, not on `vite preview` or production builds
+
+## Development
+
 ```bash
-http://localhost:5173          # Vite dev server
-http://localhost:3000          # Next.js dev server  
-http://127.0.0.1:8080         # Local dev
-https://localhost:5174        # Vite with HTTPS
-http://192.168.1.100:3000     # Local network
-http://myapp.localhost        # Local domain
-https://myapp.dev?debug=1     # Debug parameter
+bun install
+bun run dev      # demo page at http://localhost:5173
+bun run check    # svelte-check
+bun run build    # build + package + publint
 ```
 
-**🔴 Console will NOT appear (Production):**
-```bash
-https://myapp.com             # Production domain
-https://myapp.vercel.app      # Vercel deployment  
-https://subdomain.myapp.com   # Production subdomain
-https://192.168.1.100        # No dev port
-http://myapp.com:80          # Standard HTTP port
-https://myapp.com:443        # Standard HTTPS port
-```
+Releases are automated: pushing to `main` bumps the version from the commit
+message (`feat:` → minor, `fix:`/others → patch, `!` → major) and publishes to npm.
 
-## 🐛 Troubleshooting
+## Roadmap
 
-### "component_api_invalid_new" Error
-If you see this error when using auto-initialization:
-```
-Attempted to instantiate component with `new Component`, which is no longer valid in Svelte 5
-```
+- [x] Log filters with counts
+- [x] Uncaught errors and unhandled rejections
+- [x] Copy to clipboard
+- [x] MCP endpoint for AI agents
+- [ ] Network tab (fetch / XHR)
+- [ ] Search and export
+- [ ] Open log source in the editor
+- [ ] Persist logs across reloads
+- [ ] Keyboard shortcut to toggle the panel
 
-**Solution**: The updated package should handle this automatically. If the error persists:
+## Contributing
 
-1. **Use the manual component instead**:
-   ```svelte
-   <script>
-     import { FloatingDevCards } from 'sv-console';
-   </script>
-   <FloatingDevCards />
-   ```
+Issues and pull requests are welcome.
 
-2. **Or set Svelte compatibility mode** (in `svelte.config.js`):
-   ```js
-   export default {
-     compilerOptions: {
-       compatibility: {
-         componentApi: 4
-       }
-     }
-   };
-   ```
+## License
 
-### Console Not Appearing
-- Make sure you're in development mode
-- Check that the import is in your main app file
-- Ensure no other floating console is already mounted
-- Check browser console for any error messages
-
-### Icons Not Loading
-- Make sure `@lucide/svelte` is installed: `npm install @lucide/svelte`
-- The package should install this automatically as a dependency
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-## 🗺️ Roadmap
-
-### Core Functions Implementation Status
-
-#### ✅ Completed Features
-- [x] **`isDev` detection** - `src/lib/FloatingDevCards.svelte:60-91` - Production/development environment detection
-- [x] **`interceptConsole()`** - `src/lib/FloatingDevCards.svelte:168-212` - Console method interception for log capture
-- [x] **`addLogEntry()`** - `src/lib/FloatingDevCards.svelte:214-295` - Log processing and JSON detection
-- [x] **`cleanupOldLogs()`** - `src/lib/FloatingDevCards.svelte:297-308` - Automatic log cleanup (6s + last 20)
-- [x] **`highlightJSON()`** - `src/lib/FloatingDevCards.svelte:403-436` - JSON syntax highlighting
-- [x] **`toggleVisibility()`** - `src/lib/FloatingDevCards.svelte:117-119` - Show/hide console panel
-- [x] **`togglePositionMenu()`** - `src/lib/FloatingDevCards.svelte:121-138` - Position menu controls
-- [x] **`selectPosition()`** - `src/lib/FloatingDevCards.svelte:140-150` - Console positioning system
-- [x] **`scrollToBottom()`** - `src/lib/FloatingDevCards.svelte:310-317` - Auto-scroll to latest logs
-- [x] **`clearLogs()`** - `src/lib/FloatingDevCards.svelte:319-321` - Clear all console logs
-- [x] **`initFloatingConsole()`** - `src/lib/auto.ts:4-11` - Auto-initialization function
-- [x] **`mountConsole()`** - `src/lib/auto.ts:13-83` - Dynamic component mounting
-
-#### 🚧 In Development
-- [ ] **Network request logging** - Show fetch/XHR requests in console
-- [ ] **Theme switching** - Light/dark theme toggle functionality
-- [ ] **Performance monitoring** - Track render times and memory usage
-- [ ] **Error boundary** - Catch and display component errors
-
-#### 📋 Planned Features
-- [ ] **Log search/filtering** - Search through console history
-- [ ] **Log export** - Export logs to file
-- [ ] **Custom log levels** - Add custom logs levels
-- [ ] **Log grouping** - Group similar logs together
-- [ ] **Storage persistence** - Save logs across page refreshes
-- [ ] **Keyboard shortcuts** - Quick access via hotkeys
-- [ ] **Log tagging** - Add custom tags to logs
-
-
-#### 🔧 Technical Improvements
-- [ ] **Bundle size optimization** - Reduce package footprint  
-- [ ] **Memory leak prevention** - Better cleanup mechanisms
-- [ ] **TypeScript improvements** - Enhanced type safety
-- [ ] **Unit test coverage** - Comprehensive test suite
-- [ ] **Mobile UX** - Enhanced touch interactions
-
-
-## 📄 License
-
-MIT License
+MIT
