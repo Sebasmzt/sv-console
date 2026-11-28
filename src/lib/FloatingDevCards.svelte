@@ -1,6 +1,9 @@
 <script lang="ts">
-    import { onMount, onDestroy } from "svelte";
-    import { Terminal, Minus, Move, ChevronRight } from "#lib/icons/index.js";
+    import { onMount, onDestroy, tick } from "svelte";
+    import { flip } from "svelte/animate";
+    import { slide, fly } from "svelte/transition";
+    import { quintOut, cubicOut, backOut } from "svelte/easing";
+    import { Terminal, Minus, Move, ChevronRight, Copy, Check } from "#lib/icons/index.js";
 
     interface Props {
         startMinimized?: boolean;
@@ -77,6 +80,10 @@
         isBrowser = typeof window !== "undefined";
 
         if (isBrowser) {
+            reduceMotion = window.matchMedia(
+                "(prefers-reduced-motion: reduce)",
+            ).matches;
+
             const savedPosition = localStorage.getItem(
                 "floating-dev-cards-position",
             );
@@ -142,6 +149,8 @@
         if (cleanupInterval) {
             clearInterval(cleanupInterval);
         }
+        clearTimeout(staggerTimer);
+        clearTimeout(copiedTimer);
         if (isBrowser) {
             document.removeEventListener("click", handleClickOutside);
             document.removeEventListener("keydown", handleKeydown);
@@ -556,80 +565,228 @@
         return truncated + "...";
     }
 
-    function highlightJSON(jsonString: string): string {
-        let highlighted = jsonString;
+    const escapeHTML = (value: string) =>
+        value
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
 
-        highlighted = highlighted.replace(
-            /("(?:[^"\\]|\\.)*")(\s*):/g,
-            '<span class="json-key">$1</span>$2<span class="json-colon">:</span>',
-        );
+    // One pass over the source: strings (and quoted keys), bare keys from the
+    // collapsed preview, literals, numbers, punctuation. Everything is escaped.
+    const JSON_TOKEN =
+        /("(?:[^"\\]|\\.)*")(\s*:)?|([A-Za-z_$][\w$]*)(?=\s*:)|\b(true|false)\b|\b(null|undefined)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([{}[\]])|([,:])|(\.\.\.)/g;
 
-        highlighted = highlighted.replace(
-            /:\s*("(?:[^"\\]|\\.)*")/g,
-            ': <span class="json-string">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /\[\s*("(?:[^"\\]|\\.)*")/g,
-            '[<span class="json-string">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /,\s*("(?:[^"\\]|\\.)*")/g,
-            ', <span class="json-string">$1</span>',
-        );
+    function highlightJSON(source: string): string {
+        let out = "";
+        let last = 0;
+        for (const m of source.matchAll(JSON_TOKEN)) {
+            const index = m.index ?? 0;
+            out += escapeHTML(source.slice(last, index));
+            last = index + m[0].length;
+            const [, str, colon, bareKey, bool, nil, num, bracket, punct, dots] = m;
+            if (str !== undefined) {
+                out += colon
+                    ? `<span class="json-key">${escapeHTML(str)}</span><span class="json-colon">${colon}</span>`
+                    : `<span class="json-string">${escapeHTML(str)}</span>`;
+            } else if (bareKey !== undefined) {
+                out += `<span class="json-key">${escapeHTML(bareKey)}</span>`;
+            } else if (bool !== undefined) {
+                out += `<span class="json-boolean">${bool}</span>`;
+            } else if (nil !== undefined) {
+                out += `<span class="json-null">${nil}</span>`;
+            } else if (num !== undefined) {
+                out += `<span class="json-number">${num}</span>`;
+            } else if (bracket !== undefined) {
+                out += `<span class="json-bracket">${bracket}</span>`;
+            } else if (punct !== undefined) {
+                out += `<span class="json-${punct === "," ? "comma" : "colon"}">${punct}</span>`;
+            } else if (dots !== undefined) {
+                out += `<span class="json-null">${dots}</span>`;
+            }
+        }
+        return out + escapeHTML(source.slice(last));
+    }
 
-        highlighted = highlighted.replace(
-            /:\s*(-?\d+\.?\d*)\b/g,
-            ': <span class="json-number">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /\[\s*(-?\d+\.?\d*)\b/g,
-            '[<span class="json-number">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /,\s*(-?\d+\.?\d*)\b/g,
-            ', <span class="json-number">$1</span>',
-        );
+    /* ----------------------------------------
+       Copy to clipboard
+       ---------------------------------------- */
 
-        highlighted = highlighted.replace(
-            /:\s*(true|false)\b/g,
-            ': <span class="json-boolean">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /\[\s*(true|false)\b/g,
-            '[<span class="json-boolean">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /,\s*(true|false)\b/g,
-            ', <span class="json-boolean">$1</span>',
-        );
+    let copiedKey = $state<string | null>(null);
+    let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
-        highlighted = highlighted.replace(
-            /:\s*(null)\b/g,
-            ': <span class="json-null">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /\[\s*(null)\b/g,
-            '[<span class="json-null">$1</span>',
-        );
-        highlighted = highlighted.replace(
-            /,\s*(null)\b/g,
-            ', <span class="json-null">$1</span>',
-        );
+    function logToText(log: LogEntry) {
+        return log.args.map((arg) => arg.content).join(" ");
+    }
 
-        highlighted = highlighted.replace(
-            /([{}[\]])/g,
-            '<span class="json-bracket">$1</span>',
-        );
+    async function copyText(text: string, key: string) {
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch {
+            // Clipboard API needs a secure context; plain-http LAN dev falls back.
+            const area = document.createElement("textarea");
+            area.value = text;
+            area.setAttribute("readonly", "");
+            area.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand("copy");
+            area.remove();
+        }
+        copiedKey = key;
+        clearTimeout(copiedTimer);
+        copiedTimer = setTimeout(() => (copiedKey = null), 1400);
+    }
 
-        highlighted = highlighted.replace(
-            /,(?![^"]*"[^"]*:)/g,
-            '<span class="json-comma">,</span>',
-        );
+    /* ----------------------------------------
+       Motion
+       ---------------------------------------- */
 
-        return highlighted;
+    type Filter = (typeof filters)[number];
+
+    let reduceMotion = $state(false);
+    let filterDir = $state(1);
+    let staggering = $state(false);
+    let staggerTimer: ReturnType<typeof setTimeout> | undefined;
+
+    let tabEls = $state<HTMLButtonElement[]>([]);
+    let indicator = $state({ x: 0, w: 0, ready: false });
+
+    const ms = (value: number) => (reduceMotion ? 0 : value);
+    const vDir = () => (position.startsWith("top") ? -1 : 1);
+
+    const filterLabels: Record<Filter, string> = {
+        all: "All",
+        log: "Log",
+        info: "Info",
+        warn: "Warn",
+        error: "Error",
+    };
+
+    function setFilter(next: Filter) {
+        if (next === logFilter) return;
+        filterDir =
+            filters.indexOf(next) > filters.indexOf(logFilter) ? 1 : -1;
+        staggering = true;
+        clearTimeout(staggerTimer);
+        staggerTimer = setTimeout(() => (staggering = false), 450);
+        logFilter = next;
+    }
+
+    function handleTabKeydown(event: KeyboardEvent) {
+        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+        event.preventDefault();
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        const index =
+            (filters.indexOf(logFilter) + step + filters.length) %
+            filters.length;
+        setFilter(filters[index]);
+        tabEls[index]?.focus();
+    }
+
+    function updateIndicator() {
+        const el = tabEls[filters.indexOf(logFilter)];
+        if (!el) return;
+        const wasReady = indicator.ready;
+        indicator = { x: el.offsetLeft, w: el.offsetWidth, ready: wasReady };
+        if (!wasReady) {
+            requestAnimationFrame(() => (indicator.ready = true));
+        }
+    }
+
+    // Re-measure the sliding indicator whenever the active tab or the
+    // counts (which change tab widths) change, or the panel reopens.
+    $effect(() => {
+        void logFilter;
+        void isVisible;
+        void levelCounts.all;
+        void levelCounts.log;
+        void levelCounts.info;
+        void levelCounts.warn;
+        void levelCounts.error;
+        if (!isVisible) {
+            indicator.ready = false;
+            return;
+        }
+        tick().then(updateIndicator);
+    });
+
+    /** Panel / pill morph: scale from the anchored corner. */
+    function morph(
+        node: Element,
+        { duration = 420, delay = 0, from = 0.92 }: {
+            duration?: number;
+            delay?: number;
+            from?: number;
+        } = {},
+    ) {
+        const dir = vDir();
+        return {
+            delay: ms(delay),
+            duration: ms(duration),
+            easing: quintOut,
+            css: (t: number, u: number) => `
+                opacity: ${Math.min(1, t * 1.6)};
+                transform: translateY(${u * 14 * dir}px) scale(${from + (1 - from) * t});
+            `,
+        };
+    }
+
+    /** Rows slide in from the side the user navigated towards. */
+    function rowIn(node: Element, { index = 0 }: { index?: number } = {}) {
+        const dx = staggering ? filterDir * 18 : 0;
+        const dy = staggering ? 0 : 10;
+        return {
+            delay: staggering ? ms(Math.min(index, 12) * 22) : 0,
+            duration: ms(staggering ? 360 : 420),
+            easing: cubicOut,
+            css: (t: number, u: number) => `
+                opacity: ${t};
+                transform: translate(${u * dx}px, ${u * dy}px);
+            `,
+        };
+    }
+
+    function rowOut(_node: Element) {
+        const dx = -filterDir * 14;
+        return {
+            duration: ms(170),
+            easing: cubicOut,
+            css: (t: number, u: number) => `
+                opacity: ${t * t};
+                transform: translateX(${u * dx}px) scale(${0.98 + 0.02 * t});
+            `,
+        };
+    }
+
+    function pop(node: Element) {
+        return {
+            duration: ms(320),
+            easing: backOut,
+            css: (t: number, u: number) => `
+                opacity: ${t};
+                transform: translateY(${u * -5}px) scale(${0.7 + 0.3 * t});
+            `,
+        };
     }
 </script>
 
+{#snippet copyButton(text: string, key: string, variant: string, label: string)}
+    <button
+        type="button"
+        class="copy-btn {variant}"
+        class:copied={copiedKey === key}
+        aria-label={copiedKey === key ? "Copied" : label}
+        title={label}
+        onclick={(event) => {
+            event.stopPropagation();
+            copyText(text, key);
+        }}
+    >
+        <span class="copy-icon copy-icon-idle"><Copy size={13} /></span>
+        <span class="copy-icon copy-icon-done"><Check size={13} /></span>
+        <span class="copy-tip" aria-hidden="true">Copied</span>
+    </button>
+{/snippet}
 
 {#if isDev}
     <div
@@ -637,171 +794,254 @@
         class:is-top={position.startsWith("top")}
     >
         {#if isVisible}
-            <section class="shell panel" aria-label="Console">
-                <div class="core panel-core">
-                    <header class="toolbar">
-                        <div class="tabs" role="tablist" aria-label="Filter logs">
-                            {#each filters as filter}
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    class="tab"
-                                    class:active={logFilter === filter}
-                                    aria-selected={logFilter === filter}
-                                    onclick={() => (logFilter = filter)}
-                                >
-                                    <span class="tab-label">{filter}</span>
-                                    <span
-                                        class="tab-count"
-                                        data-level={filter}
-                                        class:has-items={levelCounts[filter] > 0}
-                                    >
+            <section
+                class="shell panel"
+                aria-label="Console"
+                in:morph={{ duration: 520 }}
+                out:morph={{ duration: 220, from: 0.96 }}
+            >
+                <header class="toolbar">
+                    <div class="brand">
+                        <span class="brand-icon"><Terminal size={14} /></span>
+                        <span class="brand-name">Console</span>
+                        <span
+                            class="live"
+                            class:has-errors={levelCounts.error > 0}
+                            aria-hidden="true"
+                        ></span>
+                    </div>
+
+                    <div class="actions">
+                        <button
+                            type="button"
+                            class="text-btn"
+                            onclick={clearLogs}
+                            disabled={logs.length === 0}
+                        >
+                            Clear
+                        </button>
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label="Minimize console"
+                            title="Minimize"
+                            onclick={toggleVisibility}
+                        >
+                            <Minus size={16} />
+                        </button>
+                    </div>
+                </header>
+
+                <div
+                    class="tabs"
+                    role="tablist"
+                    aria-label="Filter logs"
+                    tabindex="-1"
+                    onkeydown={handleTabKeydown}
+                >
+                    <span
+                        class="indicator"
+                        class:ready={indicator.ready}
+                        data-level={logFilter}
+                        style="transform: translateX({indicator.x}px); width: {indicator.w}px;"
+                        aria-hidden="true"
+                    ></span>
+                    {#each filters as filter, i}
+                        <button
+                            type="button"
+                            role="tab"
+                            class="tab"
+                            class:active={logFilter === filter}
+                            aria-selected={logFilter === filter}
+                            tabindex={logFilter === filter ? 0 : -1}
+                            data-level={filter}
+                            bind:this={tabEls[i]}
+                            onclick={() => setFilter(filter)}
+                        >
+                            {#if filter !== "all"}
+                                <span class="tab-dot" aria-hidden="true"></span>
+                            {/if}
+                            <span class="tab-label">{filterLabels[filter]}</span>
+                            <span
+                                class="tab-count"
+                                class:has-items={levelCounts[filter] > 0}
+                            >
+                                {#key levelCounts[filter]}
+                                    <span class="tab-count-num" in:pop>
                                         {levelCounts[filter]}
                                     </span>
-                                </button>
-                            {/each}
-                        </div>
-                        <div class="actions">
-                            <button
-                                type="button"
-                                class="text-btn"
-                                onclick={clearLogs}
-                                disabled={logs.length === 0}
-                            >
-                                Clear
-                            </button>
-                            <button
-                                type="button"
-                                class="icon-btn"
-                                aria-label="Minimize console"
-                                title="Minimize"
-                                onclick={toggleVisibility}
-                            >
-                                <Minus size={16} />
-                            </button>
-                        </div>
-                    </header>
-
-                    <div class="logs" bind:this={logsElement}>
-                        {#each filteredLogs as log (log.id)}
-                            <article class="row" data-level={log.level}>
-                                <time
-                                    class="time"
-                                    datetime={log.timestamp.toISOString()}
-                                >
-                                    {formatTime(log.timestamp)}
-                                </time>
-                                <div class="body">
-                                    <span class="sr-only">{log.level}:</span>
-                                    {#each log.args as arg, index}
-                                        {#if arg.type === "json"}
-                                            <div class="json" class:open={arg.expanded}>
-                                                <button
-                                                    type="button"
-                                                    class="json-toggle"
-                                                    aria-expanded={arg.expanded}
-                                                    onclick={() => toggleExpansion(log.id, index)}
-                                                >
-                                                    <span class="chevron">
-                                                        <ChevronRight size={12} />
-                                                    </span>
-                                                    <span class="json-kind">
-                                                        {describeJSON(arg.content)}
-                                                    </span>
-                                                    {#if !arg.expanded}
-                                                        <span class="json-preview">
-                                                            {@html highlightJSON(getCollapsedPreview(arg.content))}
-                                                        </span>
-                                                    {/if}
-                                                </button>
-                                                {#if arg.expanded}
-                                                    <pre class="json-content">{@html highlightJSON(arg.content)}</pre>
-                                                {/if}
-                                            </div>
-                                        {:else}
-                                            <span class="text">{arg.content}</span>{#if index < log.args.length - 1}{" "}{/if}
-                                        {/if}
-                                    {/each}
-                                </div>
-                            </article>
-                        {:else}
-                            <div class="empty">
-                                <span class="empty-icon"><Terminal size={18} /></span>
-                                <p class="empty-title">
-                                    {logFilter === "all" ? "No logs yet" : `No ${logFilter} messages`}
-                                </p>
-                                <p class="empty-hint">
-                                    Calls to console.log, info, warn and error show up here.
-                                </p>
-                            </div>
-                        {/each}
-                    </div>
+                                {/key}
+                            </span>
+                        </button>
+                    {/each}
                 </div>
+
+                <div class="logs" bind:this={logsElement}>
+                    {#each filteredLogs as log, index (log.id)}
+                        <article
+                            class="row"
+                            data-level={log.level}
+                            animate:flip={{ duration: ms(420), easing: quintOut }}
+                            in:rowIn={{ index }}
+                            out:rowOut
+                        >
+                            <span class="row-bar" aria-hidden="true"></span>
+                            <time
+                                class="time"
+                                datetime={log.timestamp.toISOString()}
+                            >
+                                {formatTime(log.timestamp)}
+                            </time>
+                            <span class="badge" aria-hidden="true">
+                                {log.level}
+                            </span>
+                            <div class="body">
+                                <span class="sr-only">{log.level}:</span>
+                                {#each log.args as arg, argIndex}
+                                    {#if arg.type === "json"}
+                                        <div class="json" class:open={arg.expanded}>
+                                            <button
+                                                type="button"
+                                                class="json-toggle"
+                                                aria-expanded={arg.expanded}
+                                                onclick={() => toggleExpansion(log.id, argIndex)}
+                                            >
+                                                <span class="chevron">
+                                                    <ChevronRight size={12} />
+                                                </span>
+                                                <span class="json-kind">
+                                                    {describeJSON(arg.content)}
+                                                </span>
+                                                {#if !arg.expanded}
+                                                    <span class="json-preview" in:fly={{ x: -6, duration: ms(260), easing: cubicOut }}>
+                                                        {@html highlightJSON(getCollapsedPreview(arg.content))}
+                                                    </span>
+                                                {/if}
+                                            </button>
+                                            {@render copyButton(arg.content, `${log.id}:${argIndex}`, "json-copy", "Copy JSON")}
+                                            {#if arg.expanded}
+                                                <pre
+                                                    class="json-content"
+                                                    transition:slide={{ duration: ms(320), easing: quintOut }}>{@html highlightJSON(arg.content)}</pre>
+                                            {/if}
+                                        </div>
+                                    {:else}
+                                        <span class="text">{arg.content}</span>{#if argIndex < log.args.length - 1}{" "}{/if}
+                                    {/if}
+                                {/each}
+                            </div>
+                            {@render copyButton(logToText(log), log.id, "row-copy", "Copy log")}
+                        </article>
+                    {:else}
+                        <div
+                            class="empty"
+                            in:fly={{ y: 8, duration: ms(420), delay: ms(140), easing: quintOut }}
+                        >
+                            <span class="empty-icon" data-level={logFilter}>
+                                <Terminal size={18} />
+                            </span>
+                            <p class="empty-title">
+                                {logFilter === "all"
+                                    ? "No logs yet"
+                                    : `No ${logFilter} messages`}
+                            </p>
+                            <p class="empty-hint">
+                                Calls to console.log, info, warn and error show up here.
+                            </p>
+                        </div>
+                    {/each}
+                </div>
+
+                <footer class="status">
+                    <span>
+                        Showing
+                        <strong>{filteredLogs.length}</strong>
+                        of {logs.length}
+                    </span>
+                    <span class="status-hint">
+                        <kbd>←</kbd><kbd>→</kbd> switch filter
+                    </span>
+                </footer>
             </section>
         {:else}
             <div
                 class="shell pill position-menu-container"
                 class:dragging={isDragging}
+                class:has-errors={levelCounts.error > 0}
                 bind:this={pillElement}
+                in:morph={{ duration: 460, delay: 60, from: 0.6 }}
+                out:morph={{ duration: 160, from: 0.8 }}
                 style={isDragging
-                    ? `transform: translate(${dragCurrentX - dragStartX}px, ${dragCurrentY - dragStartY}px) scale(1.04);`
+                    ? `transform: translate(${dragCurrentX - dragStartX}px, ${dragCurrentY - dragStartY}px) scale(1.06);`
                     : ""}
             >
-                <div class="core pill-core">
-                    <button
-                        type="button"
-                        class="pill-btn"
-                        onclick={toggleVisibility}
-                        aria-label="Open console ({logs.length} logs)"
-                        title="Open console"
-                    >
-                        <Terminal size={18} />
-                        {#if logs.length > 0}
-                            <span
-                                class="pill-count"
-                                class:has-errors={levelCounts.error > 0}
-                            >
-                                {logs.length}
-                            </span>
+                <button
+                    type="button"
+                    class="pill-btn main"
+                    onclick={toggleVisibility}
+                    aria-label="Open console ({logs.length} logs)"
+                    title="Open console"
+                >
+                    <span class="pill-icon">
+                        <Terminal size={17} />
+                        {#if levelCounts.error > 0}
+                            <span class="pill-alert" transition:pop></span>
                         {/if}
-                    </button>
-                    <span class="pill-divider" aria-hidden="true"></span>
-                    <button
-                        type="button"
-                        class="pill-btn handle"
-                        aria-label="Move console"
-                        aria-haspopup="menu"
-                        aria-expanded={showPositionMenu}
-                        title="Drag to move, click to pick a corner"
-                        onmousedown={handleMoveButtonDragStart}
-                        ontouchstart={handleMoveButtonDragStart}
-                        onclick={handlePositionClick}
-                    >
-                        <Move size={16} />
-                    </button>
-                </div>
+                    </span>
+                    {#if logs.length > 0}
+                        <span
+                            class="pill-count"
+                            class:has-errors={levelCounts.error > 0}
+                            transition:slide={{ axis: "x", duration: ms(300), easing: quintOut }}
+                        >
+                            {#key logs.length}
+                                <span class="pill-count-num" in:pop>{logs.length}</span>
+                            {/key}
+                        </span>
+                    {/if}
+                </button>
+                <span class="pill-divider" aria-hidden="true"></span>
+                <button
+                    type="button"
+                    class="pill-btn handle"
+                    aria-label="Move console"
+                    aria-haspopup="menu"
+                    aria-expanded={showPositionMenu}
+                    title="Drag to move, click to pick a corner"
+                    onmousedown={handleMoveButtonDragStart}
+                    ontouchstart={handleMoveButtonDragStart}
+                    onclick={handlePositionClick}
+                >
+                    <Move size={15} />
+                </button>
 
                 {#if showPositionMenu}
-                    <div class="shell menu" role="menu" aria-label="Console position">
-                        <div class="core menu-core">
-                            <div class="pos-grid">
-                                {#each positions as option}
-                                    <button
-                                        type="button"
-                                        role="menuitemradio"
-                                        class="pos"
-                                        class:active={position === option}
-                                        aria-checked={position === option}
-                                        aria-label={option.replace("-", " ")}
-                                        title={option.replace("-", " ")}
-                                        onclick={() => selectPosition(option)}
-                                    >
-                                        <span class="pos-screen">
-                                            <span class="pos-mark {option}"></span>
-                                        </span>
-                                    </button>
-                                {/each}
-                            </div>
+                    <div
+                        class="shell menu"
+                        role="menu"
+                        aria-label="Console position"
+                        in:morph={{ duration: 380, from: 0.85 }}
+                        out:morph={{ duration: 160, from: 0.92 }}
+                    >
+                        <p class="menu-title">Dock position</p>
+                        <div class="pos-grid">
+                            {#each positions as option, i}
+                                <button
+                                    type="button"
+                                    role="menuitemradio"
+                                    class="pos"
+                                    class:active={position === option}
+                                    aria-checked={position === option}
+                                    aria-label={option.replace("-", " ")}
+                                    title={option.replace("-", " ")}
+                                    style="--i: {i}"
+                                    onclick={() => selectPosition(option)}
+                                >
+                                    <span class="pos-screen">
+                                        <span class="pos-mark {option}"></span>
+                                    </span>
+                                </button>
+                            {/each}
                         </div>
                     </div>
                 {/if}
@@ -812,78 +1052,65 @@
 
 <style>
     /* ----------------------------------------
-       Tokens (light first, dark via system)
+       Tokens: flat surface, soft neumorphic depth
        ---------------------------------------- */
 
     .sv-console {
-        --sv-ease: cubic-bezier(0.32, 0.72, 0, 1);
-        --sv-font: "Geist", ui-sans-serif, system-ui, -apple-system,
+        --sv-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+        --sv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+        --sv-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
             "Segoe UI", sans-serif;
-        --sv-mono: "Geist Mono", ui-monospace, "SF Mono", "JetBrains Mono",
-            Menlo, Consolas, monospace;
+        --sv-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+            monospace;
 
-        --sv-shell: rgb(244 244 245 / 0.62);
-        --sv-shell-ring: rgb(24 24 27 / 0.07);
-        --sv-core: rgb(255 255 255 / 0.94);
-        --sv-core-highlight: inset 0 1px 0 rgb(255 255 255 / 0.9);
-        --sv-shadow: 0 1px 2px rgb(24 24 27 / 0.04),
-            0 18px 40px -12px rgb(24 24 27 / 0.16);
+        --sv-surface: #29292b;
+        --sv-sunken: #252527;
+        --sv-light: rgb(255 255 255 / 0.03);
+        --sv-dark: rgb(0 0 0 / 0.32);
+        --sv-edge: rgb(0 0 0 / 0.35);
 
-        --sv-text: #18181b;
-        --sv-muted: #71717a;
-        --sv-faint: #a1a1aa;
-        --sv-line: rgb(24 24 27 / 0.06);
-        --sv-hover: rgb(24 24 27 / 0.045);
-        --sv-active: rgb(24 24 27 / 0.08);
+        /* raised: lit from top-left; inset: pressed into the surface */
+        --sv-raised: -2px -2px 5px var(--sv-light), 2px 2px 6px var(--sv-dark);
+        --sv-raised-sm: -1px -1px 2px var(--sv-light),
+            1px 1px 3px var(--sv-dark);
+        --sv-inset: inset 1px 1px 3px var(--sv-dark),
+            inset -1px -1px 2px var(--sv-light);
+        --sv-float: 0 1px 0 rgb(255 255 255 / 0.04) inset,
+            0 0 0 1px var(--sv-edge), 0 12px 32px -12px rgb(0 0 0 / 0.55),
+            0 2px 6px rgb(0 0 0 / 0.25);
 
-        --sv-error: #dc2626;
-        --sv-error-bg: rgb(220 38 38 / 0.05);
-        --sv-warn: #b45309;
-        --sv-warn-bg: rgb(217 119 6 / 0.06);
-        --sv-info: #2563eb;
+        --sv-text: #dcd9d3;
+        --sv-muted: #a19d95;
+        --sv-faint: #75726c;
+        --sv-line: rgb(255 255 255 / 0.045);
 
-        --sv-json-key: #3f3f46;
-        --sv-json-string: #15803d;
-        --sv-json-number: #0369a1;
-        --sv-json-boolean: #be185d;
+        --sv-log: #8f8b84;
+        --sv-info: #8aa0b8;
+        --sv-warn: #c4a26a;
+        --sv-error: #c88a80;
+        --sv-tint-warn: rgb(196 162 106 / 0.05);
+        --sv-tint-error: rgb(200 138 128 / 0.05);
+
+        --sv-json-key: #c3b8d9;
+        --sv-json-string: #a5bf8f;
+        --sv-json-number: #d2a17a;
+        --sv-json-boolean: #8fb3c4;
+        --sv-json-punct: #6f6c66;
+        --sv-ok: #a5bf8f;
 
         position: fixed;
-        z-index: 10000;
+        z-index: 2000000010;
+        display: grid;
         font-family: var(--sv-font);
         font-size: 12px;
         line-height: 1.5;
         color: var(--sv-text);
+        color-scheme: dark;
         -webkit-font-smoothing: antialiased;
     }
 
-    @media (prefers-color-scheme: dark) {
-        .sv-console {
-            --sv-shell: rgb(39 39 42 / 0.5);
-            --sv-shell-ring: rgb(255 255 255 / 0.07);
-            --sv-core: rgb(15 15 17 / 0.92);
-            --sv-core-highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
-            --sv-shadow: 0 1px 2px rgb(0 0 0 / 0.3),
-                0 24px 48px -12px rgb(0 0 0 / 0.55);
-
-            --sv-text: #f4f4f5;
-            --sv-muted: #a1a1aa;
-            --sv-faint: #71717a;
-            --sv-line: rgb(255 255 255 / 0.06);
-            --sv-hover: rgb(255 255 255 / 0.045);
-            --sv-active: rgb(255 255 255 / 0.09);
-
-            --sv-error: #f87171;
-            --sv-error-bg: rgb(248 113 113 / 0.07);
-            --sv-warn: #fbbf24;
-            --sv-warn-bg: rgb(251 191 36 / 0.06);
-            --sv-info: #60a5fa;
-
-            --sv-json-key: #d4d4d8;
-            --sv-json-string: #86efac;
-            --sv-json-number: #7dd3fc;
-            --sv-json-boolean: #f9a8d4;
-        }
-    }
+    /* Pill and panel share one grid cell so they cross-fade in place. */
+    .sv-console > :global(*) { grid-area: 1 / 1; }
 
     .sv-console button {
         font: inherit;
@@ -897,7 +1124,7 @@
     }
 
     .sv-console button:focus-visible {
-        outline: 2px solid var(--sv-info);
+        outline: 2px solid var(--sv-muted);
         outline-offset: 2px;
     }
 
@@ -914,33 +1141,22 @@
        Placement
        ---------------------------------------- */
 
-    .sv-console.top-left { top: 20px; left: 20px; }
-    .sv-console.top-right { top: 20px; right: 20px; }
-    .sv-console.bottom-left { bottom: 20px; left: 20px; }
-    .sv-console.bottom-right { bottom: 20px; right: 20px; }
+    .sv-console.top-left { top: 16px; left: 16px; place-items: start start; }
+    .sv-console.top-right { top: 16px; right: 16px; place-items: start end; }
+    .sv-console.top-center { top: 16px; place-items: start center; }
+    .sv-console.bottom-left { bottom: 16px; left: 16px; place-items: end start; }
+    .sv-console.bottom-right { bottom: 16px; right: 16px; place-items: end end; }
+    .sv-console.bottom-center { bottom: 16px; place-items: end center; }
 
     .sv-console.top-center,
     .sv-console.bottom-center {
         left: 50%;
         transform: translateX(-50%);
     }
-    .sv-console.top-center { top: 20px; }
-    .sv-console.bottom-center { bottom: 20px; }
-
-    /* ----------------------------------------
-       Double bezel: outer shell + inner core
-       ---------------------------------------- */
 
     .shell {
-        background: var(--sv-shell);
-        box-shadow: 0 0 0 1px var(--sv-shell-ring), var(--sv-shadow);
-        backdrop-filter: blur(20px) saturate(160%);
-        -webkit-backdrop-filter: blur(20px) saturate(160%);
-    }
-
-    .core {
-        background: var(--sv-core);
-        box-shadow: var(--sv-core-highlight), 0 0 0 1px var(--sv-line);
+        background: var(--sv-surface);
+        box-shadow: var(--sv-float);
     }
 
     /* ----------------------------------------
@@ -949,10 +1165,15 @@
 
     .pill {
         position: relative;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: 44px;
+        padding: 5px;
+        box-sizing: border-box;
         border-radius: 999px;
-        padding: 3px;
         user-select: none;
-        transition: transform 0.5s var(--sv-ease);
+        transition: transform 0.5s var(--sv-spring);
     }
 
     .pill.dragging {
@@ -960,61 +1181,65 @@
         cursor: grabbing;
     }
 
-    .pill-core {
-        display: flex;
-        align-items: center;
-        gap: 2px;
-        padding: 3px;
-        border-radius: 999px;
-    }
-
     .pill-btn {
         position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 6px;
-        height: 32px;
-        min-width: 32px;
-        padding: 0 8px !important;
+        gap: 4px;
+        height: 34px;
+        min-width: 34px;
+        padding: 0 11px !important;
         border-radius: 999px;
         color: var(--sv-muted) !important;
+        background: var(--sv-surface) !important;
+        box-shadow: var(--sv-raised-sm);
         transition:
-            background-color 0.4s var(--sv-ease),
-            color 0.4s var(--sv-ease),
-            transform 0.4s var(--sv-ease);
+            box-shadow 0.2s var(--sv-ease),
+            color 0.2s var(--sv-ease);
     }
 
-    .pill-btn:hover {
-        background: var(--sv-hover) !important;
-        color: var(--sv-text) !important;
-    }
-
-    .pill-btn:active {
-        transform: scale(0.94);
-    }
+    .pill-btn:hover { color: var(--sv-text) !important; }
+    .pill-btn:active { box-shadow: var(--sv-inset); }
 
     .pill-btn.handle {
+        padding: 0 !important;
         cursor: grab;
         touch-action: none;
     }
 
+    .pill-icon {
+        position: relative;
+        display: grid;
+        place-items: center;
+    }
+
+    .pill-alert {
+        position: absolute;
+        top: -2px;
+        right: -3px;
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--sv-error);
+        box-shadow: 0 0 0 2px var(--sv-surface);
+    }
+
     .pill-count {
+        display: inline-flex;
+        overflow: hidden;
+        padding-left: 3px;
         font-family: var(--sv-mono);
         font-size: 11px;
+        font-weight: 500;
         font-variant-numeric: tabular-nums;
         color: var(--sv-text);
     }
 
-    .pill-count.has-errors {
-        color: var(--sv-error);
-    }
+    .pill-count.has-errors { color: var(--sv-error); }
+    .pill-count-num { display: inline-block; }
 
-    .pill-divider {
-        width: 1px;
-        height: 16px;
-        background: var(--sv-line);
-    }
+    .pill-divider { display: none; }
 
     /* ----------------------------------------
        Position menu
@@ -1022,36 +1247,41 @@
 
     .menu {
         position: absolute;
-        left: 0;
-        right: 0;
+        left: 50%;
         width: max-content;
-        margin-inline: auto;
-        padding: 3px;
-        border-radius: 16px;
+        padding: 10px;
+        border-radius: 14px;
         z-index: 1;
+        translate: -50% 0;
         transform-origin: bottom center;
-        animation: sv-pop 0.5s var(--sv-ease);
     }
 
-    .sv-console:not(.is-top) .menu { bottom: calc(100% + 8px); }
+    .sv-console:not(.is-top) .menu { bottom: calc(100% + 10px); }
     .sv-console.is-top .menu {
-        top: calc(100% + 8px);
+        top: calc(100% + 10px);
         transform-origin: top center;
     }
-    .sv-console.top-left .menu,
-    .sv-console.bottom-left .menu { margin-left: 0; }
-    .sv-console.top-right .menu,
-    .sv-console.bottom-right .menu { margin-right: 0; }
 
-    .menu-core {
-        border-radius: 13px;
-        padding: 6px;
+    .sv-console.top-left .menu,
+    .sv-console.bottom-left .menu { left: 0; translate: 0 0; transform-origin: bottom left; }
+    .sv-console.top-right .menu,
+    .sv-console.bottom-right .menu { left: auto; right: 0; translate: 0 0; transform-origin: bottom right; }
+    .sv-console.top-left .menu { transform-origin: top left; }
+    .sv-console.top-right .menu { transform-origin: top right; }
+
+    .menu-title {
+        margin: 0 2px 8px;
+        font-size: 10.5px;
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--sv-faint);
     }
 
     .pos-grid {
         display: grid;
         grid-template-columns: repeat(3, auto);
-        gap: 4px;
+        gap: 6px;
     }
 
     .pos {
@@ -1060,40 +1290,41 @@
         width: 44px;
         height: 34px;
         border-radius: 9px;
-        transition: background-color 0.4s var(--sv-ease);
+        background: var(--sv-surface) !important;
+        box-shadow: var(--sv-raised-sm);
+        animation: sv-pos-in 0.4s var(--sv-ease) both;
+        animation-delay: calc(var(--i) * 25ms + 40ms);
+        transition: box-shadow 0.2s var(--sv-ease);
     }
 
-    .pos:hover { background: var(--sv-hover) !important; }
-    .pos.active { background: var(--sv-active) !important; }
+    .pos:active,
+    .pos.active { box-shadow: var(--sv-inset); }
 
     .pos-screen {
         position: relative;
-        width: 28px;
-        height: 18px;
-        border-radius: 4px;
+        width: 26px;
+        height: 16px;
+        border-radius: 3px;
         box-shadow: inset 0 0 0 1px var(--sv-faint);
-        opacity: 0.6;
-        transition: opacity 0.4s var(--sv-ease);
     }
-
-    .pos:hover .pos-screen,
-    .pos.active .pos-screen { opacity: 1; }
 
     .pos-mark {
         position: absolute;
-        width: 9px;
+        width: 8px;
         height: 3px;
-        border-radius: 2px;
-        background: var(--sv-muted);
+        border-radius: 1px;
+        background: var(--sv-faint);
+        transition: background-color 0.2s var(--sv-ease);
     }
 
+    .pos:hover .pos-mark { background: var(--sv-muted); }
     .pos.active .pos-mark { background: var(--sv-text); }
 
     .pos-mark.top-left { top: 3px; left: 3px; }
-    .pos-mark.top-center { top: 3px; left: 9.5px; }
+    .pos-mark.top-center { top: 3px; left: 50%; translate: -50% 0; }
     .pos-mark.top-right { top: 3px; right: 3px; }
     .pos-mark.bottom-left { bottom: 3px; left: 3px; }
-    .pos-mark.bottom-center { bottom: 3px; left: 9.5px; }
+    .pos-mark.bottom-center { bottom: 3px; left: 50%; translate: -50% 0; }
     .pos-mark.bottom-right { bottom: 3px; right: 3px; }
 
     /* ----------------------------------------
@@ -1101,177 +1332,262 @@
        ---------------------------------------- */
 
     .panel {
-        width: 480px;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        width: 560px;
         max-width: calc(100vw - 32px);
-        padding: 4px;
-        border-radius: 20px;
+        border-radius: 16px;
+        overflow: hidden;
         transform-origin: bottom center;
-        animation: sv-panel 0.6s var(--sv-ease);
     }
 
     .sv-console.is-top .panel { transform-origin: top center; }
-    .sv-console.top-left .panel,
     .sv-console.bottom-left .panel { transform-origin: bottom left; }
-    .sv-console.top-right .panel,
     .sv-console.bottom-right .panel { transform-origin: bottom right; }
     .sv-console.top-left .panel { transform-origin: top left; }
     .sv-console.top-right .panel { transform-origin: top right; }
-
-    .panel-core {
-        display: flex;
-        flex-direction: column;
-        border-radius: 16px;
-        overflow: hidden;
-    }
 
     .toolbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        padding: 8px 8px 8px 10px;
-        border-bottom: 1px solid var(--sv-line);
+        padding: 12px 12px 10px 14px;
     }
 
-    .tabs {
+    .brand {
         display: flex;
-        gap: 2px;
-        min-width: 0;
-        overflow-x: auto;
-        scrollbar-width: none;
+        align-items: center;
+        gap: 9px;
+        font-weight: 600;
+        font-size: 12.5px;
+        color: var(--sv-text);
     }
 
-    .tabs::-webkit-scrollbar { display: none; }
+    .brand-icon {
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        color: var(--sv-muted);
+        box-shadow: var(--sv-raised-sm);
+    }
 
-    .tab {
-        display: inline-flex;
-        align-items: baseline;
-        gap: 6px;
-        padding: 5px 10px !important;
+    /* A recessed status lamp, not a glowing dot */
+    .live {
+        width: 7px;
+        height: 7px;
         border-radius: 999px;
-        color: var(--sv-muted) !important;
-        white-space: nowrap;
-        transition:
-            background-color 0.4s var(--sv-ease),
-            color 0.4s var(--sv-ease);
+        background: #7f9877;
+        box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.35);
+        transition: background-color 0.3s var(--sv-ease);
     }
 
-    .tab-label {
-        text-transform: capitalize;
-        font-weight: 500;
-    }
-
-    .tab:hover { color: var(--sv-text) !important; }
-
-    .tab.active {
-        background: var(--sv-active) !important;
-        color: var(--sv-text) !important;
-    }
-
-    .tab-count {
-        font-family: var(--sv-mono);
-        font-size: 10.5px;
-        font-variant-numeric: tabular-nums;
-        color: var(--sv-faint);
-    }
-
-    .tab-count.has-items[data-level="error"] { color: var(--sv-error); }
-    .tab-count.has-items[data-level="warn"] { color: var(--sv-warn); }
+    .live.has-errors { background: var(--sv-error); }
 
     .actions {
         display: flex;
         align-items: center;
-        gap: 2px;
+        gap: 8px;
         flex-shrink: 0;
     }
 
-    .text-btn {
-        padding: 5px 10px !important;
-        border-radius: 999px;
-        font-weight: 500;
+    .text-btn,
+    .icon-btn {
+        height: 28px;
+        border-radius: 8px;
         color: var(--sv-muted) !important;
-        transition:
-            background-color 0.4s var(--sv-ease),
-            color 0.4s var(--sv-ease),
-            transform 0.4s var(--sv-ease);
+        background: var(--sv-surface) !important;
+        box-shadow: var(--sv-raised-sm);
+        transition: box-shadow 0.2s var(--sv-ease), color 0.2s var(--sv-ease),
+            opacity 0.2s var(--sv-ease);
     }
 
-    .text-btn:hover:not(:disabled) {
-        background: var(--sv-hover) !important;
-        color: var(--sv-text) !important;
-    }
-
-    .text-btn:active:not(:disabled) { transform: scale(0.96); }
-
-    .text-btn:disabled {
-        opacity: 0.4;
-        cursor: default;
+    .text-btn {
+        padding: 0 12px !important;
+        font-weight: 500;
     }
 
     .icon-btn {
         display: grid;
         place-items: center;
         width: 28px;
-        height: 28px;
-        border-radius: 999px;
-        color: var(--sv-muted) !important;
-        transition:
-            background-color 0.4s var(--sv-ease),
-            color 0.4s var(--sv-ease),
-            transform 0.4s var(--sv-ease);
     }
 
-    .icon-btn:hover {
-        background: var(--sv-hover) !important;
-        color: var(--sv-text) !important;
-    }
+    .text-btn:hover:not(:disabled),
+    .icon-btn:hover { color: var(--sv-text) !important; }
 
-    .icon-btn:active { transform: scale(0.92); }
+    .text-btn:active:not(:disabled),
+    .icon-btn:active { box-shadow: var(--sv-inset); }
+
+    .text-btn:disabled {
+        opacity: 0.45;
+        box-shadow: none;
+        cursor: default;
+    }
 
     /* ----------------------------------------
-       Log rows
+       Filter tabs: sunken track, raised knob
+       ---------------------------------------- */
+
+    .tabs {
+        position: relative;
+        display: flex;
+        gap: 2px;
+        margin: 0 12px 12px;
+        padding: 4px;
+        border-radius: 11px;
+        background: var(--sv-sunken);
+        box-shadow: var(--sv-inset);
+        overflow-x: auto;
+        scrollbar-width: none;
+        outline: none;
+    }
+
+    .tabs::-webkit-scrollbar { display: none; }
+
+    .indicator {
+        position: absolute;
+        top: 4px;
+        bottom: 4px;
+        left: 0;
+        border-radius: 8px;
+        background: var(--sv-surface);
+        box-shadow: var(--sv-raised-sm);
+        pointer-events: none;
+    }
+
+    .indicator.ready {
+        transition:
+            transform 0.45s var(--sv-spring),
+            width 0.45s var(--sv-spring);
+    }
+
+    .tab {
+        --lvl: var(--sv-muted);
+        position: relative;
+        z-index: 1;
+        display: inline-flex;
+        flex: 1 0 auto;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 5px 10px !important;
+        border-radius: 8px;
+        color: var(--sv-faint) !important;
+        white-space: nowrap;
+        transition: color 0.25s var(--sv-ease);
+    }
+
+    .tab[data-level="log"] { --lvl: var(--sv-log); }
+    .tab[data-level="info"] { --lvl: var(--sv-info); }
+    .tab[data-level="warn"] { --lvl: var(--sv-warn); }
+    .tab[data-level="error"] { --lvl: var(--sv-error); }
+
+    .tab:hover { color: var(--sv-muted) !important; }
+    .tab.active { color: var(--sv-text) !important; }
+
+    .tab-label { font-weight: 500; }
+
+    .tab-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--lvl);
+        opacity: 0.55;
+        transition: opacity 0.25s var(--sv-ease);
+    }
+
+    .tab.active .tab-dot { opacity: 1; }
+
+    .tab-count {
+        display: inline-grid;
+        font-family: var(--sv-mono);
+        font-size: 10.5px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+        color: var(--sv-faint);
+    }
+
+    .tab-count-num { display: inline-block; }
+
+    .tab[data-level="error"] .tab-count.has-items,
+    .tab[data-level="warn"] .tab-count.has-items { color: var(--lvl); }
+
+    /* ----------------------------------------
+       Log rows: recessed well
        ---------------------------------------- */
 
     .logs {
-        min-height: 220px;
-        max-height: min(380px, 55vh);
+        position: relative;
+        height: min(380px, 52vh);
+        margin: 0 12px;
+        border-radius: 10px;
+        overflow-x: hidden;
         overflow-y: auto;
         overscroll-behavior: contain;
+        background: var(--sv-sunken);
+        box-shadow: var(--sv-inset);
         font-family: var(--sv-mono);
         font-size: 11.5px;
         line-height: 1.6;
         scrollbar-width: thin;
-        scrollbar-color: var(--sv-active) transparent;
+        scrollbar-color: var(--sv-faint) transparent;
     }
 
     .row {
+        --lvl: var(--sv-log);
+        position: relative;
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        gap: 12px;
-        padding: 7px 14px;
+        grid-template-columns: auto auto minmax(0, 1fr);
+        align-items: start;
+        gap: 10px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 40px 7px 14px;
         border-bottom: 1px solid var(--sv-line);
-        box-shadow: inset 2px 0 0 transparent;
-        animation: sv-row 0.5s var(--sv-ease);
+        transition: background-color 0.2s var(--sv-ease);
     }
+
+    .row:hover { background-color: rgb(255 255 255 / 0.018); }
 
     .row:last-child { border-bottom: 0; }
 
-    .row[data-level="info"] { box-shadow: inset 2px 0 0 var(--sv-info); }
+    .row[data-level="info"] { --lvl: var(--sv-info); }
+    .row[data-level="warn"] { --lvl: var(--sv-warn); background: var(--sv-tint-warn); }
+    .row[data-level="error"] { --lvl: var(--sv-error); background: var(--sv-tint-error); }
 
-    .row[data-level="warn"] {
-        background: var(--sv-warn-bg);
-        box-shadow: inset 2px 0 0 var(--sv-warn);
+    .row-bar {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 2px;
+        background: var(--lvl);
+        opacity: 0;
     }
 
-    .row[data-level="error"] {
-        background: var(--sv-error-bg);
-        box-shadow: inset 2px 0 0 var(--sv-error);
-    }
+    .row[data-level="warn"] .row-bar,
+    .row[data-level="error"] .row-bar { opacity: 0.7; }
 
     .time {
         color: var(--sv-faint);
+        font-size: 10.5px;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
+    }
+
+    .badge {
+        min-width: 34px;
+        font-family: var(--sv-font);
+        font-size: 10px;
+        font-weight: 600;
+        line-height: 18px;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+        color: var(--lvl);
     }
 
     .body {
@@ -1279,8 +1595,8 @@
         color: var(--sv-text);
     }
 
-    .row[data-level="warn"] .text { color: var(--sv-warn); }
-    .row[data-level="error"] .text { color: var(--sv-error); }
+    .row[data-level="warn"] .text,
+    .row[data-level="error"] .text { color: var(--lvl); }
 
     .text {
         white-space: pre-wrap;
@@ -1288,13 +1604,15 @@
     }
 
     /* ----------------------------------------
-       JSON
+       JSON: small raised card inside the well
        ---------------------------------------- */
 
     .json {
-        margin: 4px 0 2px;
-        border-radius: 10px;
-        box-shadow: inset 0 0 0 1px var(--sv-line);
+        position: relative;
+        margin: 5px 0 2px;
+        border-radius: 8px;
+        background: var(--sv-surface);
+        box-shadow: var(--sv-raised-sm);
         overflow: hidden;
     }
 
@@ -1303,19 +1621,18 @@
         align-items: center;
         gap: 8px;
         width: 100%;
-        padding: 6px 10px !important;
+        padding: 5px 36px 5px 10px !important;
         text-align: left;
         color: var(--sv-muted) !important;
-        transition: background-color 0.4s var(--sv-ease);
     }
 
-    .json-toggle:hover { background: var(--sv-hover) !important; }
+    .json-toggle:hover { color: var(--sv-text) !important; }
 
     .chevron {
         display: grid;
         place-items: center;
         flex-shrink: 0;
-        transition: transform 0.5s var(--sv-ease);
+        transition: transform 0.35s var(--sv-spring);
     }
 
     .json.open .chevron { transform: rotate(90deg); }
@@ -1325,7 +1642,6 @@
         font-family: var(--sv-font);
         font-size: 11px;
         font-weight: 500;
-        color: var(--sv-muted);
     }
 
     .json-preview {
@@ -1345,10 +1661,9 @@
         font: inherit;
         white-space: pre;
         color: var(--sv-text);
-        animation: sv-fade 0.4s var(--sv-ease);
     }
 
-    .sv-console :global(.json-key) { color: var(--sv-json-key); }
+    .sv-console :global(.json-key) { color: var(--sv-json-key); font-weight: 500; }
     .sv-console :global(.json-string) { color: var(--sv-json-string); }
     .sv-console :global(.json-number) { color: var(--sv-json-number); }
     .sv-console :global(.json-boolean) { color: var(--sv-json-boolean); }
@@ -1358,7 +1673,7 @@
     }
     .sv-console :global(.json-bracket),
     .sv-console :global(.json-comma),
-    .sv-console :global(.json-colon) { color: var(--sv-faint); }
+    .sv-console :global(.json-colon) { color: var(--sv-json-punct); }
 
     /* ----------------------------------------
        Empty state
@@ -1370,7 +1685,8 @@
         align-items: center;
         justify-content: center;
         gap: 4px;
-        min-height: 220px;
+        height: 100%;
+        box-sizing: border-box;
         padding: 24px;
         text-align: center;
         font-family: var(--sv-font);
@@ -1379,54 +1695,176 @@
     .empty-icon {
         display: grid;
         place-items: center;
-        width: 36px;
-        height: 36px;
-        margin-bottom: 8px;
+        width: 42px;
+        height: 42px;
+        margin-bottom: 10px;
         border-radius: 999px;
-        color: var(--sv-muted);
-        box-shadow: inset 0 0 0 1px var(--sv-line);
+        color: var(--sv-faint);
+        background: var(--sv-surface);
+        box-shadow: var(--sv-raised);
     }
 
     .empty-title {
         margin: 0;
         font-size: 13px;
         font-weight: 500;
-        color: var(--sv-text);
+        color: var(--sv-muted);
     }
 
     .empty-hint {
         margin: 0;
         max-width: 32ch;
-        color: var(--sv-muted);
+        color: var(--sv-faint);
     }
 
     /* ----------------------------------------
-       Motion
+       Status bar
        ---------------------------------------- */
 
-    @keyframes sv-panel {
-        from {
-            opacity: 0;
-            transform: translateY(8px) scale(0.97);
-        }
+    .status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px 12px;
+        font-size: 11px;
+        color: var(--sv-faint);
     }
 
-    @keyframes sv-pop {
-        from {
-            opacity: 0;
-            transform: translateY(4px) scale(0.96);
-        }
+    .status strong {
+        font-family: var(--sv-mono);
+        font-weight: 500;
+        color: var(--sv-muted);
     }
 
-    @keyframes sv-row {
-        from {
-            opacity: 0;
-            transform: translateY(4px);
-        }
+    .status-hint {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
     }
 
-    @keyframes sv-fade {
-        from { opacity: 0; }
+    /* Physical keycaps */
+    .status kbd {
+        display: inline-grid;
+        place-items: center;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 3px;
+        border-radius: 4px;
+        font-family: var(--sv-font);
+        font-size: 10px;
+        color: var(--sv-muted);
+        background: var(--sv-surface);
+        box-shadow: var(--sv-raised-sm);
+    }
+
+    .status kbd:last-of-type { margin-right: 4px; }
+
+    /* ----------------------------------------
+       Copy buttons: hidden until hover, raised key that presses on click
+       ---------------------------------------- */
+
+    .copy-btn {
+        position: absolute;
+        z-index: 2;
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        color: var(--sv-faint) !important;
+        background: var(--sv-surface) !important;
+        box-shadow: var(--sv-raised-sm);
+        opacity: 0;
+        transform: translateX(4px) scale(0.85);
+        pointer-events: none;
+        transition:
+            opacity 0.2s var(--sv-ease),
+            transform 0.35s var(--sv-spring),
+            box-shadow 0.2s var(--sv-ease),
+            color 0.2s var(--sv-ease);
+    }
+
+    .row-copy { top: 5px; right: 8px; }
+    .json-copy { top: 3px; right: 4px; width: 22px; height: 22px; }
+
+    .row:hover > .row-copy,
+    .row:focus-within > .row-copy,
+    .json:hover > .json-copy,
+    .json:focus-within > .json-copy,
+    .copy-btn.copied {
+        opacity: 1;
+        transform: none;
+        pointer-events: auto;
+    }
+
+    /* Hovering a JSON card hands the copy affordance to the card. */
+    .row:has(.json:hover) > .row-copy:not(.copied) {
+        opacity: 0;
+        transform: translateX(4px) scale(0.85);
+    }
+
+    .copy-btn:hover { color: var(--sv-text) !important; }
+    .copy-btn:active { box-shadow: var(--sv-inset); transform: scale(0.94); }
+
+    .copy-btn.copied {
+        color: var(--sv-ok) !important;
+        box-shadow: var(--sv-inset);
+    }
+
+    .copy-icon {
+        grid-area: 1 / 1;
+        display: grid;
+        place-items: center;
+        transition:
+            opacity 0.2s var(--sv-ease),
+            transform 0.4s var(--sv-spring);
+    }
+
+    .copy-icon :global(svg) { width: 13px; height: 13px; }
+
+    .copy-icon-done {
+        opacity: 0;
+        transform: scale(0.4) rotate(-25deg);
+    }
+
+    .copy-btn.copied .copy-icon-idle {
+        opacity: 0;
+        transform: scale(0.5);
+    }
+
+    .copy-btn.copied .copy-icon-done {
+        opacity: 1;
+        transform: none;
+    }
+
+    .copy-tip {
+        position: absolute;
+        right: calc(100% + 6px);
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-family: var(--sv-font);
+        font-size: 10.5px;
+        font-weight: 500;
+        white-space: nowrap;
+        color: var(--sv-ok);
+        background: var(--sv-surface);
+        box-shadow: var(--sv-raised-sm);
+        opacity: 0;
+        transform: translateX(6px);
+        pointer-events: none;
+        transition:
+            opacity 0.2s var(--sv-ease),
+            transform 0.35s var(--sv-spring);
+    }
+
+    .copy-btn.copied .copy-tip {
+        opacity: 1;
+        transform: none;
+    }
+
+    @keyframes sv-pos-in {
+        from { opacity: 0; transform: translateY(3px); }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1438,19 +1876,16 @@
         }
     }
 
-    @media (prefers-reduced-transparency: reduce) {
-        .shell {
-            backdrop-filter: none;
-            -webkit-backdrop-filter: none;
-        }
-        .core { background: var(--sv-text); background: Canvas; }
+    @media (forced-colors: active) {
+        .shell { background: Canvas; border: 1px solid CanvasText; }
+        .indicator { background: Highlight; }
     }
 
     /* ----------------------------------------
        Small screens
        ---------------------------------------- */
 
-    @media (max-width: 520px) {
+    @media (max-width: 600px) {
         .sv-console.top-left,
         .sv-console.bottom-left { left: 12px; }
         .sv-console.top-right,
@@ -1463,8 +1898,8 @@
         .sv-console.bottom-center { bottom: 12px; }
 
         .panel { max-width: calc(100vw - 24px); }
-        .toolbar { padding-left: 6px; }
-        .row { padding: 7px 10px; gap: 8px; }
-        .time { font-size: 10.5px; }
+        .row { grid-template-columns: auto minmax(0, 1fr); padding: 7px 36px 7px 12px; gap: 8px; }
+        .badge { display: none; }
+        .status-hint { display: none; }
     }
 </style>
