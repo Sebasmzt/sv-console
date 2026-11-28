@@ -65,6 +65,45 @@ Import and use the component in your Svelte app:
 
 The console will automatically inject itself when in development mode!
 
+## 🤖 MCP: let AI agents read your logs
+
+`sv-console/vite` is an optional Vite plugin. The floating console forwards every
+log it captures, including uncaught errors and unhandled promise rejections, to
+the dev server. The plugin serves them over MCP, so an agent (Claude Code,
+Cursor, etc.) can read what happened in the browser without browser automation.
+
+```ts
+// vite.config.ts
+import { sveltekit } from "@sveltejs/kit/vite";
+import { svConsole } from "sv-console/vite";
+
+export default defineConfig({
+  plugins: [sveltekit(), svConsole()],
+});
+```
+
+When the dev server starts it prints the endpoint:
+
+```
+➜  sv-console MCP: http://localhost:5173/__sv-console/mcp
+```
+
+Connect an agent, for example Claude Code:
+
+```bash
+claude mcp add --transport http sv-console http://localhost:5173/__sv-console/mcp
+```
+
+| Tool | What it does |
+|---|---|
+| `get_logs` | Captured logs, filterable by `level`, `search`, `since`, `limit` |
+| `get_errors` | Latest errors with stack traces (console.error, uncaught, rejections) |
+| `clear_logs` | Empties the server buffer before reproducing a bug |
+
+Options: `svConsole({ maxLogs: 500, announce: true })`. The plugin only runs on
+`vite dev`, keeps logs in memory, and rejects requests from foreign origins.
+Without the plugin, the console works as before and forwards nothing.
+
 ## 🔧 Svelte 5 Compatibility
 
 This package is fully compatible with Svelte 5! The auto-initialization automatically detects your Svelte version and uses the appropriate mounting API:

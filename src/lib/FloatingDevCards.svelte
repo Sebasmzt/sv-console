@@ -4,6 +4,7 @@
     import { slide, fly } from "svelte/transition";
     import { quintOut, cubicOut, backOut } from "svelte/easing";
     import { Terminal, Minus, Move, ChevronRight, Copy, Check } from "#lib/icons/index.js";
+    import { forwardLog } from "./bridge.js";
 
     interface Props {
         startMinimized?: boolean;
@@ -22,6 +23,7 @@
             expanded: boolean;
         }>;
         message: string;
+        source: "console" | "uncaught" | "unhandledrejection";
     }
 
     let isDev = $state(false);
@@ -141,6 +143,8 @@
                 cleanupInterval = setInterval(cleanupOldLogs, 10000);
                 document.addEventListener("click", handleClickOutside);
                 document.addEventListener("keydown", handleKeydown);
+                window.addEventListener("error", handleUncaughtError);
+                window.addEventListener("unhandledrejection", handleRejection);
             }
         }
     });
@@ -154,8 +158,22 @@
         if (isBrowser) {
             document.removeEventListener("click", handleClickOutside);
             document.removeEventListener("keydown", handleKeydown);
+            window.removeEventListener("error", handleUncaughtError);
+            window.removeEventListener("unhandledrejection", handleRejection);
         }
     });
+
+    function handleUncaughtError(event: ErrorEvent) {
+        addLogEntry("error", [event.error ?? event.message], "uncaught");
+    }
+
+    function handleRejection(event: PromiseRejectionEvent) {
+        addLogEntry(
+            "error",
+            ["Unhandled promise rejection:", event.reason],
+            "unhandledrejection",
+        );
+    }
 
     function handleKeydown(event: KeyboardEvent) {
         if (event.key === "Escape" && showPositionMenu) {
@@ -361,7 +379,11 @@
         };
     }
 
-    function addLogEntry(level: LogEntry["level"], args: any[]) {
+    function addLogEntry(
+        level: LogEntry["level"],
+        args: any[],
+        source: LogEntry["source"] = "console",
+    ) {
         if (isIntercepting) {
             return;
         }
@@ -386,6 +408,14 @@
 
         try {
             const processedArgs = args.map((arg) => {
+                // JSON.stringify(Error) is "{}"; the stack is what matters.
+                if (arg instanceof Error) {
+                    return {
+                        type: "text" as const,
+                        content: arg.stack ?? String(arg),
+                        expanded: false,
+                    };
+                }
                 if (typeof arg === "object" && arg !== null) {
                     try {
                         const jsonContent = JSON.stringify(arg, null, 2);
@@ -420,9 +450,19 @@
                 level,
                 args: processedArgs,
                 message,
+                source,
             };
 
             logs = [...logs, entry];
+            forwardLog({
+                id: entry.id,
+                level,
+                timestamp: now.toISOString(),
+                message,
+                args: processedArgs.map(({ type, content }) => ({ type, content })),
+                url: window.location.pathname + window.location.search,
+                source,
+            });
             cleanupOldLogs();
 
             requestAnimationFrame(() => {
@@ -893,7 +933,11 @@
                                 {formatTime(log.timestamp)}
                             </time>
                             <span class="badge" aria-hidden="true">
-                                {log.level}
+                                {log.source === "console"
+                                    ? log.level
+                                    : log.source === "uncaught"
+                                      ? "uncaught"
+                                      : "rejected"}
                             </span>
                             <div class="body">
                                 <span class="sr-only">{log.level}:</span>

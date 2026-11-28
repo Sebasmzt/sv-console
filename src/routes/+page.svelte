@@ -16,6 +16,15 @@
         }, 100);
     });
 
+    function testUncaughtErrors() {
+        setTimeout(() => {
+            /** @type {any} */
+            const user = undefined;
+            return user.id;
+        });
+        Promise.reject(new Error("fetch /api/user failed: 500"));
+    }
+
     function testConsole() {
         console.log("Button clicked!", new Date().toISOString());
         console.log("User interaction detected");
@@ -162,6 +171,9 @@
                 <button class="btn btn-secondary" onclick={testLogsWithNoTimeout}>
                     Instant Logs
                 </button>
+                <button class="btn btn-secondary" onclick={testUncaughtErrors}>
+                    Uncaught Errors
+                </button>
             </div>
         </section>
 
@@ -197,6 +209,21 @@
 
 <span class="code-tag">&lt;FloatingDevCards /&gt;</span></code></pre>
                 </div>
+
+                <div class="usage-card">
+                    <div class="card-header">
+                        <span class="step-number">MCP</span>
+                        <h3>Let AI agents read your logs</h3>
+                    </div>
+                    <pre><code><span class="code-comment">// vite.config.ts</span>
+<span class="code-keyword">import</span> {"{"} svConsole {"}"} <span class="code-keyword">from</span> <span class="code-string">'sv-console/vite'</span>;
+
+plugins: [sveltekit(), svConsole()]
+
+<span class="code-comment"># then connect your agent</span>
+claude mcp add --transport http sv-console http://localhost:5173/__sv-console/mcp</code></pre>
+                    <p class="card-note">Tools: get_logs, get_errors, clear_logs</p>
+                </div>
             </div>
         </section>
 
@@ -220,6 +247,14 @@
                     <h4>Filter Logs</h4>
                     <p>Filter by log, info, warn, or error levels</p>
                 </div>
+                <div class="feature-card">
+                    <h4>Uncaught Errors</h4>
+                    <p>Catches exceptions and unhandled rejections with stack traces</p>
+                </div>
+                <div class="feature-card">
+                    <h4>MCP Server</h4>
+                    <p>AI agents read browser logs through the Vite dev server</p>
+                </div>
             </div>
         </section>
 
@@ -236,17 +271,24 @@
 
 <style>
     /* ========================================
-       CLEAN MINIMAL DESIGN
+       CLEAN MINIMAL DESIGN (dark by default)
        ======================================== */
 
+    :global(html) {
+        background: #1c1c1e;
+        color-scheme: dark;
+    }
+
     .demo-page {
-        --color-bg: #fafafa;
-        --color-surface: #ffffff;
-        --color-border: #e5e7eb;
-        --color-text: #1f2937;
-        --color-text-muted: #6b7280;
-        --color-primary: #6366f1;
-        --color-primary-hover: #4f46e5;
+        --color-bg: #1c1c1e;
+        --color-surface: #242426;
+        --color-raised: #2c2c2f;
+        --color-border: rgb(255 255 255 / 0.06);
+        --color-text: #dcd9d3;
+        --color-text-muted: #8f8b84;
+        --color-primary: #c3b8d9;
+        --color-primary-hover: #d2c9e4;
+        --color-on-primary: #1c1c1e;
 
         min-height: 100vh;
         background: var(--color-bg);
@@ -278,7 +320,7 @@
         background: var(--color-primary);
         border-radius: 16px;
         margin-bottom: 20px;
-        color: white;
+        color: var(--color-on-primary);
     }
 
     h1 {
@@ -305,7 +347,7 @@
 
     .badge {
         padding: 4px 12px;
-        background: #f3f4f6;
+        background: var(--color-raised);
         border: 1px solid var(--color-border);
         border-radius: 16px;
         font-size: 0.8rem;
@@ -357,7 +399,7 @@
 
     .btn-primary {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-on-primary);
     }
 
     .btn-primary:hover {
@@ -365,13 +407,13 @@
     }
 
     .btn-secondary {
-        background: #f3f4f6;
+        background: var(--color-raised);
         color: var(--color-text);
         border: 1px solid var(--color-border);
     }
 
     .btn-secondary:hover {
-        background: #e5e7eb;
+        background: #343437;
     }
 
     /* ========================================
@@ -412,13 +454,15 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 24px;
+        min-width: 24px;
         height: 24px;
+        padding: 0 6px;
+        box-sizing: border-box;
         background: var(--color-primary);
         border-radius: 6px;
         font-size: 0.75rem;
         font-weight: 600;
-        color: white;
+        color: var(--color-on-primary);
     }
 
     .card-header h3 {
@@ -428,7 +472,7 @@
     }
 
     .usage-card pre {
-        background: #f9fafb;
+        background: #1f1f21;
         border: 1px solid var(--color-border);
         border-radius: 8px;
         padding: 14px;
@@ -443,10 +487,10 @@
         color: var(--color-text);
     }
 
-    .code-keyword { color: #7c3aed; }
-    .code-string { color: #059669; }
-    .code-comment { color: #9ca3af; }
-    .code-tag { color: #2563eb; }
+    .code-keyword { color: #c3b8d9; }
+    .code-string { color: #a5bf8f; }
+    .code-comment { color: #75726c; }
+    .code-tag { color: #8fb3c4; }
 
     .card-note {
         margin: 10px 0 0;
